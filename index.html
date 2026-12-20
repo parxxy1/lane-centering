@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lane centering</title>
-<meta name="claude:search" content="A driving aid prototype that watches the road through a phone camera, finds the lane lines and shows how far the car sits from the middle of its lane. A big left-to-right gauge, a scrolling trace and an optional stereo tick that pans toward the side you drift to. Includes a simulated road and a video-file mode for testing, like a lane departure warning or lane keeping display.">
+<meta name="claude:search" content="A driving aid prototype that watches the road through a phone camera, finds the lane lines and shows how far the car sits from the middle of its lane. A big left-to-right gauge, a scrolling trace and an optional hum that fades in as you drift. Includes a simulated road in dry daylight or night rain and a video-file mode for testing, like a lane departure warning or lane keeping display.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -74,10 +74,12 @@ footer p{max-width:70ch;margin:.5em 0}
       <button id="bCam" class="primary">Live camera</button>
       <label class="btn" id="bFile">Dash video file<input type="file" id="file" accept="video/*"></label>
       <button id="bSim">Simulated road</button>
+      <select id="wx" aria-label="Simulated conditions"><option value="day">Dry day</option><option value="night">Night rain</option></select>
       <button id="bStop">Stop</button>
     </div>
     <div class="row">
       <button id="bCenter">Set center now</button>
+      <button id="bRecal">Re-learn camera</button>
       <label class="chk"><input type="checkbox" id="learn"> Auto-learn my center (30 s)</label>
     </div>
     <fieldset><legend>Hum</legend>
@@ -95,7 +97,7 @@ footer p{max-width:70ch;margin:.5em 0}
   </section>
 </main>
 <footer>
-  <p>Mount the phone in landscape with the back camera looking straight down the road, then drag the two "Look" sliders so the band covers the road just above the hood. Set center while you're centered, or leave auto-learn on.</p>
+  <p>Mount the phone in landscape with the back camera looking straight down the road, then drag the two "Look" sliders so the band covers the road just above the hood. Set center while you're centered, or leave auto-learn on.</p><p>For night and rain, start on a road with clear lines for a few seconds: the detector learns where the lines meet on the horizon (the green cross in the overlay) and how far apart they are, then uses that to ignore light reflections on wet pavement. It remembers this for your mount; tap Re-learn camera if you move the phone.</p>
   <p>The hum stays silent while you're centered. Drift left and a low hum fades in; drift right and it's a higher one. It grows louder and buzzier the farther off you are, so you can keep your eyes on the road.</p><p>Prototype only. Not a safety system.</p>
 </footer>
 <video id="vid" playsinline muted loop hidden></video>
@@ -103,7 +105,7 @@ footer p{max-width:70ch;margin:.5em 0}
 {
 const $=id=>document.getElementById(id);
 const KEY='lanecenter.v1';
-const D={top:55,bot:88,sens:6,dz:6,units:'ft',laneM:3.66,snd:'off',learn:true,ovl:true,trim:0};
+const D={top:55,bot:88,sens:6,dz:6,units:'ft',laneM:3.66,snd:'off',learn:true,ovl:true,trim:0,wx:'night'};
 let S={...D};
 try{S={...D,...JSON.parse(localStorage.getItem(KEY)||'{}')}}catch(e){}
 if(S.snd!=='off'&&S.snd!=='hum')S.snd='hum';
@@ -123,7 +125,7 @@ let pts={L:[],R:[]},evalY=0;
 const toUnit=m=>S.units==='ft'?m/0.3048:m;
 function syncUI(){
   $('top').value=S.top;$('bot').value=S.bot;$('sens').value=S.sens;$('dz').value=S.dz;
-  $('units').value=S.units;$('snd').value=S.snd;$('learn').checked=S.learn;$('ovl').checked=S.ovl;
+  $('units').value=S.units;$('snd').value=S.snd;$('learn').checked=S.learn;$('wx').value=S.wx;$('ovl').checked=S.ovl;
   $('lane').value=toUnit(S.laneM).toFixed(1);$('lwu').textContent=S.units==='ft'?'(ft)':'(m)';
   $('dzv').textContent=fmt(dzM());$('trimv').textContent=fmtSigned(S.trim);
   const z=dzM()/S.laneM*100;$('zone').style.left=(50-z)+'%';$('zone').style.width=(2*z)+'%';
@@ -133,8 +135,10 @@ for(const id of['top','bot','sens','dz'])$(id).addEventListener('input',e=>{S[id
 $('units').addEventListener('change',e=>{S.units=e.target.value;save();syncUI()});
 $('snd').addEventListener('change',e=>{S.snd=e.target.value;save();if(S.snd!=='off')audio()});
 $('learn').addEventListener('change',e=>{S.learn=e.target.checked;save()});
+$('wx').addEventListener('change',e=>{S.wx=e.target.value;save()});
 $('ovl').addEventListener('change',e=>{S.ovl=e.target.checked;save()});
 $('lane').addEventListener('change',e=>{const v=+e.target.value;if(v>0){S.laneM=S.units==='ft'?v*0.3048:v;save()}syncUI()});
+$('bRecal').addEventListener('click',()=>{resetCal();hint('Camera angle forgotten. Drive with both lines in view for a few seconds to re-learn it.')});
 $('bCenter').addEventListener('click',()=>{
   const now=performance.now(),r=recent.filter(p=>now-p.t<3000);
   if(r.length<5){hint('Need a few seconds of both lines in view to set center.');return}
@@ -159,42 +163,112 @@ $('bCam').addEventListener('click',async()=>{
   stopAll();audio();
   try{
     stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false});
-    vid.srcObject=stream;await vid.play();kind='cam';$('bCam').classList.add('on');hint('');wake();
+    vid.srcObject=stream;await vid.play();kind='cam';loadCal();$('bCam').classList.add('on');hint('');wake();
   }catch(e){hint('The camera is blocked here. Claude artifacts can’t use the camera; open this page directly in Safari for live use, or test with a video file or the simulated road.')}
 });
 $('file').addEventListener('change',async e=>{
   const f=e.target.files[0];if(!f)return;stopAll();audio();
   vid.src=URL.createObjectURL(f);
-  try{await vid.play();kind='vid';$('bFile').classList.add('on');hint('');}catch(err){hint('Could not play that video.')}
+  try{await vid.play();kind='vid';loadCal();$('bFile').classList.add('on');hint('');}catch(err){hint('Could not play that video.')}
   e.target.value='';
 });
-$('bSim').addEventListener('click',()=>{stopAll();audio();kind='sim';simT=0;$('bSim').classList.add('on');$('truthw').hidden=false;hint('');wake()});
+$('bSim').addEventListener('click',()=>{stopAll();audio();kind='sim';simT=0;loadCal();$('bSim').classList.add('on');$('truthw').hidden=false;hint('');wake()});
 $('bStop').addEventListener('click',()=>{stopAll();hint('Stopped.')});
 
 /* ---------- simulated road ---------- */
 const specks=Array.from({length:260},()=>[Math.random()*2-1,Math.random(),Math.random()]);
+const drops=Array.from({length:70},()=>[Math.random()*640,Math.random()*360,4+Math.random()*10]);
+const wear=Array.from({length:40},()=>Math.random()<0.35);
+let grain=null;
+function makeGrain(){
+  grain=document.createElement('canvas');grain.width=640;grain.height=360;
+  const g=grain.getContext('2d'),d=g.createImageData(640,360);
+  for(let i=0;i<d.data.length;i+=4){const v=Math.random()*255;d.data[i]=d.data[i+1]=d.data[i+2]=v;d.data[i+3]=255}
+  g.putImageData(d,0,0);
+}
 function drawSim(t){
   const w=640,h=360;cam.width=w;cam.height=h;
+  const night=S.wx==='night';
   const f=w*0.9,hz=h*0.42,ch=1.3;
   const o=0.6*Math.sin(t*0.33)+0.25*Math.sin(t*1.07+1);truth=o;
-  const P=(X,z)=>[w/2+f*(X-o)/z,hz+f*ch/z];
-  cx.fillStyle='#9fc3e0';cx.fillRect(0,0,w,hz);
-  cx.fillStyle='#55704a';cx.fillRect(0,hz,w,h-hz);
+  const P=(X,z,Y=0)=>[w/2+f*(X-o)/z,hz+f*(ch-Y)/z];
   const quad=(x0,x1,z0,z1,c)=>{const a=P(x0,z0),b=P(x1,z0),d=P(x1,z1),e=P(x0,z1);cx.fillStyle=c;cx.beginPath();cx.moveTo(...a);cx.lineTo(...b);cx.lineTo(...d);cx.lineTo(...e);cx.fill()};
-  quad(-6,6,2,400,'#5b5f63');
-  // tar seams and specks
-  for(const[sx,sz,sv]of specks){const z=3+sz*60,[x,y]=P(sx*6,z);cx.fillStyle=sv>.5?'#4a4d50':'#6a6e72';cx.fillRect(x,y,2+20/z,1+8/z)}
-  quad(-0.4,-0.3,3,200,'#44474a');
   const run=(t*24)%12;
-  for(const X of[-1.83,1.83])for(let z=2-run;z<160;z+=12)if(z+3>2.2)quad(X-0.075,X+0.075,Math.max(2,z),z+3,'#f3f3ee');
-  quad(-5.6,-5.45,2,300,'#f3f3ee');quad(5.45,5.6,2,300,'#e8c43a');
+  if(!night){
+    cx.fillStyle='#9fc3e0';cx.fillRect(0,0,w,hz);
+    cx.fillStyle='#55704a';cx.fillRect(0,hz,w,h-hz);
+    quad(-6,6,2,400,'#5b5f63');
+    for(const[sx,sz,sv]of specks){const z=3+sz*60,[x,y]=P(sx*6,z);cx.fillStyle=sv>.5?'#4a4d50':'#6a6e72';cx.fillRect(x,y,2+20/z,1+8/z)}
+    quad(-0.4,-0.3,3,200,'#44474a');
+    for(const X of[-1.83,1.83])for(let z=2-run;z<160;z+=12)if(z+3>2.2)quad(X-0.075,X+0.075,Math.max(2,z),z+3,'#f3f3ee');
+    quad(-5.6,-5.45,2,300,'#f3f3ee');quad(5.45,5.6,2,300,'#e8c43a');
+  }else{
+    // dark wet road, lit only by our headlights; paint fades with distance and is worn in places
+    cx.fillStyle='#05070a';cx.fillRect(0,0,w,h);
+    quad(-9,6,2,400,'#0e1013');
+    const pool=cx.createRadialGradient(w/2,h*1.05,10,w/2,h*1.05,h*0.75);
+    pool.addColorStop(0,'rgba(120,112,92,.55)');pool.addColorStop(1,'rgba(120,112,92,0)');
+    cx.fillStyle=pool;cx.fillRect(0,hz,w,h-hz);
+    for(const[sx,sz,sv]of specks){const z=3+sz*40,[x,y]=P(sx*6,z);cx.fillStyle=sv>.5?'#08090b':'#1d1f22';cx.fillRect(x,y,2+20/z,1+8/z)}
+    const paint=(X0,X1,z0,z1,rgb)=>{for(let z=z0;z<z1;z+=2){const a=Math.max(0,Math.min(0.75,1.3-z/28));if(a>0)quad(X0,X1,z,z+2,`rgba(${rgb},${a})`)}};
+    for(const X of[-1.83,1.83])for(let z=2-run;z<70;z+=12)if(z+3>2.2)paint(X-0.075,X+0.075,Math.max(2,z),z+3,'190,190,175');
+    for(let k=0;k<40;k++){const z=2+k*2-(run%2);if(!wear[(k+Math.floor(t*12))%40])paint(5.45,5.6,Math.max(2,z),z+2,'200,170,60')}
+    // streetlights on poles, and their long reflections running down the wet road
+    const glow=(x,y,r,c)=>{const g=cx.createRadialGradient(x,y,0,x,y,r);g.addColorStop(0,c);g.addColorStop(1,'rgba(0,0,0,0)');cx.fillStyle=g;cx.fillRect(x-r,y-r,2*r,2*r)};
+    const streak=(x,y,wd,c)=>{const g=cx.createLinearGradient(0,y,0,h);g.addColorStop(0,c);g.addColorStop(1,'rgba(0,0,0,0)');cx.fillStyle=g;cx.fillRect(x-wd/2,y,wd,h-y)};
+    cx.globalCompositeOperation='lighter';
+    const sl=(t*24)%35;
+    for(let k=0;k<5;k++){const z=6+k*35-sl;if(z<4)continue;const X=k%2?7.5:-9;const[x,y]=P(X,z,8);glow(x,y,240/z+6,'rgba(255,236,200,.95)');const[,yr]=P(X,z*1.1);streak(x,yr,3+60/z,'rgba(255,232,190,.8)')}
+    // oncoming car (two headlights) and a car ahead (taillights)
+    const oz=60-((t*45)%58);
+    for(const dx of[-0.75,0.75]){const[x,y]=P(-5.5+dx,oz,0.7);glow(x,y,30+400/oz,'rgba(255,255,255,1)');streak(x,y+4,3+40/oz,'rgba(255,255,255,.75)')}
+    for(const dx of[-0.8,0.8]){const[x,y]=P(0+dx,22+3*Math.sin(t*.2),0.9);glow(x,y,14,'rgba(255,40,30,.9)');streak(x,y+3,4,'rgba(255,40,30,.5)')}
+    cx.globalCompositeOperation='source-over';
+    // rain streaks, drops on the glass, sensor grain
+    cx.strokeStyle='rgba(190,200,215,.28)';cx.lineWidth=1;cx.beginPath();
+    for(let i=0;i<140;i++){const x=Math.random()*w,y=Math.random()*h;cx.moveTo(x,y);cx.lineTo(x-3,y+12)}cx.stroke();
+    for(const d of drops){d[1]+=0.3;if(d[1]>h)d[1]=0;cx.fillStyle='rgba(200,210,230,.07)';cx.beginPath();cx.arc(d[0],d[1],d[2],0,7);cx.fill()}
+    if(!grain)makeGrain();
+    cx.globalAlpha=0.16;cx.drawImage(grain,-Math.random()*40,-Math.random()*40,w+40,h+40);cx.globalAlpha=1;
+  }
   // hood
   cx.fillStyle='#1b1d20';cx.beginPath();cx.moveTo(0,h);cx.lineTo(0,h*0.93);cx.quadraticCurveTo(w/2,h*0.86,w,h*0.93);cx.lineTo(w,h);cx.fill();
+  if(night){
+    // wiper sweep every 2.5 s
+    const ph=(t%2.5)/0.4;
+    if(ph<1){const ang=Math.PI*(1.05-ph*0.9);cx.strokeStyle='#020203';cx.lineWidth=26;cx.beginPath();cx.moveTo(w*0.2,h+30);cx.lineTo(w*0.2+Math.cos(ang)*900,h+30-Math.sin(ang)*900);cx.stroke()}
+  }
 }
 
-/* ---------- detection ---------- */
-const sc=new Float32Array(W),ps=new Float32Array(W+1);
+/* ---------- detection ----------
+   Built for bad conditions (night, rain):
+   1. Paint is scored by contrast relative to the road around it, so dim paint at night
+      counts like bright paint by day.
+   2. Scores are blended over the last few frames, which fills dash gaps and averages out
+      sensor grain and raindrops.
+   3. A frame where the whole view suddenly darkens or flares (a wiper pass, a flash of
+      headlights) is skipped, and the last reading is held.
+   4. Both lane lines must point at one shared vanishing point and sit a learned distance
+      apart. Light reflections on wet pavement run straight down the image instead of toward
+      that point, so they collect few votes. The vanishing point and spacing are learned
+      while driving and remembered for next time.
+   5. A sudden jump in position has to persist for a moment before it's believed. */
+const ps=new Float32Array(W+1);
+const BIN=0.025,AMIN=-5,NB=Math.round(10/BIN)+1,hist2=new Float32Array(NB),hnew=new Float32Array(NB);
+let acc=null,accKey='',luma=null,jumpT=0,prevA=null,boot=[],dryT=0;
+// a believable camera: the horizon point sits inside the frame, roughly ahead, and the
+// lines spread at a rate that matches a real lane seen from a dashboard height
+const plausible=(u,v,d,y0)=>u>0.15&&u<0.85&&v>0.1&&v*H<y0+2&&d>1.5&&d<5;
+const med=a=>{const b=[...a].sort((x,y)=>x-y);return b[b.length>>1]};
+let vp=null,dsl=null;
+let C=[];
 function lineX(F,y){return F.a*y+F.b}
+function wfit(P){
+  let sw=0,sy=0,sx=0,syy=0,sxy=0;
+  for(const[y,x,w]of P){sw+=w;sy+=w*y;sx+=w*x;syy+=w*y*y;sxy+=w*x*y}
+  const den=sw*syy-sy*sy;if(P.length<5||Math.abs(den)<1e-6)return null;
+  const a=(sw*sxy-sy*sx)/den;return{a,b:(sx-a*sy)/sw};
+}
 function ransac(P,sign){
   if(P.length<6)return null;
   let best=null,bn=0;const tol=2.2;
@@ -208,37 +282,106 @@ function ransac(P,sign){
     if(n>bn){bn=n;best={a,b}}
   }
   if(!best||bn<Math.max(6,P.length*0.4))return null;
-  let sy=0,sx=0,syy=0,sxy=0,n=0;
-  for(const r of P)if(Math.abs(r[1]-lineX(best,r[0]))<tol){sy+=r[0];sx+=r[1];syy+=r[0]*r[0];sxy+=r[0]*r[1];n++}
-  const den=n*syy-sy*sy;if(Math.abs(den)<1e-6)return null;
-  const a=(n*sxy-sy*sx)/den;return{a,b:(sx-a*sy)/n,n};
+  return wfit(P.filter(r=>Math.abs(r[1]-lineX(best,r[0]))<tol));
 }
-function detect(){
-  const y0=Math.round(H*S.top/100),y1=Math.min(H-1,Math.round(H*S.bot/100)-1);
-  if(y1-y0<6)return null;
-  const img=ox.getImageData(0,y0,W,y1-y0+1).data;
-  const thr=48-4*S.sens,tracking=lostFor<0.5&&conf>0.4;
-  const L=[],R=[];
-  for(let y=y0;y<=y1;y++){
-    const r=(y-y0)*W*4;
-    for(let x=0;x<W;x++){const i=r+x*4;ps[x+1]=ps[x]+(img[i]+img[i+1])*0.5}
-    const k=(y-y0)/(y1-y0),h=Math.round(1+2.5*k),w=h+3,m=h+w;
-    sc.fill(0);
-    for(let x=m;x<W-m;x++){
-      const c=(ps[x+h+1]-ps[x-h])/(2*h+1),a=(ps[x-h]-ps[x-h-w])/w,b=(ps[x+h+1+w]-ps[x+h+1])/w;
-      sc[x]=c-Math.max(a,b);
+// calibration (vanishing point + line spacing) is kept per source, so the simulator
+// doesn't disturb what was learned for the real dash mount; a video file always starts fresh
+function loadCal(){const c=kind&&kind!=='vid'&&S.cal?S.cal[kind]:null;vp=c?{u:c[0],v:c[1]}:null;dsl=c?c[2]:null;prevA=null;acc=null;accKey='';luma=null;hist2.fill(0);boot=[];dryT=0;smooth=null;jumpT=0}
+function saveCal(){if(kind&&kind!=='vid'&&vp&&dsl){S.cal={...(S.cal||{}),[kind]:[vp.u,vp.v,dsl]};save()}}
+function resetCal(){if(S.cal&&kind)delete S.cal[kind];save();loadCal()}
+function detect(dt){
+  const y0=Math.round(H*S.top/100),y1=Math.min(H-1,Math.round(H*S.bot/100)-1),rows=y1-y0+1;
+  if(rows<7)return null;
+  const img=ox.getImageData(0,y0,W,rows).data;
+  let m=0;for(let i=0;i<img.length;i+=32)m+=img[i]+img[i+1];m/=img.length/16;
+  if(luma===null)luma=m;
+  const jump=(m+8)/(luma+8);luma+=(m-luma)*Math.min(1,dt*2);
+  if(jump<0.7||jump>1.5)return{skip:true,y1};
+  const key=rows+'x'+H;if(accKey!==key){acc=new Float32Array(rows*W);accKey=key}
+  const keep=Math.exp(-dt/0.04),thr=62-5*S.sens;
+  C=[];
+  for(let r=0;r<rows;r++){
+    const y=y0+r,o=r*W*4,k=r/(rows-1),h=Math.round(1+2.5*k),w=h+3,mm=h+w;
+    for(let x=0;x<W;x++){const i=o+x*4;ps[x+1]=ps[x]+(img[i]+img[i+1])*0.5}
+    const A=acc.subarray(r*W,r*W+W);
+    for(let x=0;x<W;x++){
+      let s=0;
+      if(x>=mm&&x<W-mm){const c=(ps[x+h+1]-ps[x-h])/(2*h+1),a=(ps[x-h]-ps[x-h-w])/w,b=(ps[x+h+1+w]-ps[x+h+1])/w,sd=Math.max(a,b);s=Math.min(150,Math.max(0,(c-sd)/(sd+18)*100))}
+      A[x]=A[x]*keep+s*(1-keep);
     }
-    let split=W/2;
-    if(fitL&&fitR)split=(lineX(fitL,y)+lineX(fitR,y))/2;
-    const pick=(from,to)=>{const d=to>from?1:-1;for(let x=from;x!==to;x+=d)if(sc[x]>=thr){let bx=x;while(x+d!==to&&sc[x+d]>=sc[bx]){x+=d;bx=x}return bx}return -1};
-    const bestIn=(c)=>{const g=6,a=Math.max(0,Math.round(c-g)),b=Math.min(W-1,Math.round(c+g));let bx=-1,bv=thr;for(let x=a;x<=b;x++)if(sc[x]>bv){bv=sc[x];bx=x}return bx};
-    const s=Math.round(split);
-    const xl=tracking&&fitL?bestIn(lineX(fitL,y)):pick(s-1,0);
-    const xr=tracking&&fitR?bestIn(lineX(fitR,y)):pick(s+1,W-1);
-    if(xl>=0)L.push([y,xl]);if(xr>=0)R.push([y,xr]);
+    for(let x=mm;x<W-mm;x++){const v=A[x];if(v<thr)continue;let pk=true;for(let d=1;d<=h+1;d++)if(A[x-d]>v||A[x+d]>=v){pk=false;break}if(pk)C.push([y,x,v])}
   }
-  pts={L,R};evalY=y1;
-  return{L:ransac(L,-1),R:ransac(R,1),y1};
+  const ye=y1;
+  if(!vp||!dsl){
+    // first run: find each side's nearest line on its own, then learn the vanishing point from the pair
+    const byRow=new Map();for(const p of C){if(!byRow.has(p[0]))byRow.set(p[0],[]);byRow.get(p[0]).push(p)}
+    const Lp=[],Rp=[];
+    for(const ps2 of byRow.values()){let l=null,r=null;for(const p of ps2){if(p[1]<W/2){if(!l||p[1]>l[1])l=p}else if(!r||p[1]<r[1])r=p}if(l)Lp.push(l);if(r)Rp.push(r)}
+    const L=ransac(Lp,-1),R=ransac(Rp,1);
+    pts={L:Lp,R:Rp};
+    if(L&&R&&L.a-R.a<-0.3){
+      const yI=(R.b-L.b)/(L.a-R.a),xI=L.a*yI+L.b,d=(lineX(R,ye)-lineX(L,ye))/(ye-yI);
+      if(plausible(xI/W,yI/H,d,y0)){
+        const t=performance.now();boot.push({u:xI/W,v:yI/H,d,t});boot=boot.filter(b=>t-b.t<4000);
+        // commit only once a dozen frames agree on the same horizon point and spacing
+        if(boot.length>=12){
+          const mu=med(boot.map(b=>b.u)),mv=med(boot.map(b=>b.v)),md=med(boot.map(b=>b.d));
+          if(boot.filter(b=>Math.abs(b.u-mu)<0.04&&Math.abs(b.v-mv)<0.04&&Math.abs(b.d-md)<md*0.12).length>=10){vp={u:mu,v:mv};dsl=md;boot=[];saveCal()}
+        }
+      }
+    }
+    return{L,R,y1,vL:L?1:0,vR:R?1:0,boot:true};
+  }
+  const vx=vp.u*W,vy=vp.v*H;
+  // votes by direction from the vanishing point, averaged over ~0.25 s: real lines keep
+  // voting for the same direction, dashes and all, while moving reflections smear out
+  hnew.fill(0);
+  for(const p of C){const dy=p[0]-vy;if(dy<2)continue;const bi=Math.round(((p[1]-vx)/dy-AMIN)/BIN);if(bi>0&&bi<NB-1){hnew[bi]+=p[2]*0.5;hnew[bi-1]+=p[2]*0.25;hnew[bi+1]+=p[2]*0.25}}
+  const kh=Math.exp(-dt/0.1);for(let i=0;i<NB;i++)hist2[i]=hist2[i]*kh+hnew[i]*(1-kh);
+  const Db=dsl/BIN,tol=Math.max(3,Db*0.2),aC=(W/2-vx)/(ye-vy);
+  const pb=prevA&&lostFor<0.6?[(prevA[0]-AMIN)/BIN,(prevA[1]-AMIN)/BIN]:null;
+  let best=-1e9,bi=-1,bj=-1;
+  for(let i=1;i<NB-1;i++){
+    const ai=AMIN+i*BIN;
+    for(let j=Math.max(i+1,Math.round(i+Db-tol));j<=Math.min(NB-2,Math.round(i+Db+tol));j++){
+      let sc=hist2[i]+hist2[j]-Math.abs(j-i-Db)/Db*rows*20;
+      if(pb)sc-=(Math.abs(i-pb[0])+Math.abs(j-pb[1]))*rows*0.8;
+      if(!(ai<aC&&AMIN+j*BIN>aC))sc-=rows*30;
+      if(sc>best){best=sc;bi=i;bj=j}
+    }
+  }
+  if(bi<0)return{L:null,R:null,y1};
+  let hm=0;for(let i=0;i<NB;i++)hm+=hist2[i];hm/=NB;
+  const minV=Math.max(rows*2.5,hm*10);
+  // a line already being tracked may keep going on weaker evidence (rain, wiper, glare),
+  // as long as it stays close to where it was
+  const side=(b,k)=>{
+    const a=AMIN+b*BIN,P=C.filter(p=>p[0]-vy>2&&Math.abs(p[1]-(vx+a*(p[0]-vy)))<2+0.04*(p[0]-vy));
+    const near=pb&&Math.abs(b-pb[k])<=4;
+    if(hist2[b]<minV*(near?0.35:1))return{a,P,F:null};
+    let F=wfit(P);
+    if(!F||Math.abs(F.a-a)>0.35||Math.abs(lineX(F,ye)-(vx+a*(ye-vy)))>6)F={a,b:vx-a*vy};
+    return{a,P,F};
+  };
+  const sl=side(bi,0),sr=side(bj,1);
+  pts={L:sl.P,R:sr.P};
+  if(sl.F||sr.F)prevA=[sl.a,sr.a];
+  // keep learning the vanishing point and line spacing while both lines are clear
+  if(sl.F&&sr.F){
+    const L=sl.F,R=sr.F,da=L.a-R.a;
+    if(da<-0.3){
+      const yI=(R.b-L.b)/da,xI=L.a*yI+L.b;
+      if(yI<y0&&yI>y0-rows*4&&xI>-W*0.5&&xI<W*1.5){
+        const nd=(lineX(R,ye)-lineX(L,ye))/(ye-yI);
+        if(plausible(xI/W,yI/H,nd,y0)){
+          vp.u+=(xI/W-vp.u)*Math.min(1,dt*1.5);vp.v+=(yI/H-vp.v)*Math.min(1,dt*0.3);
+          dsl+=(nd-dsl)*Math.min(1,dt*0.3);
+        }
+        if(Math.random()<0.01)saveCal()
+      }
+    }
+  }
+  return{L:sl.F,R:sr.F,y1,aL:sl.a,aR:sr.a};
 }
 
 /* ---------- main loop ---------- */
@@ -256,26 +399,41 @@ function loop(now){
   }
   const nh=Math.round(W*cam.height/cam.width);if(nh!==H){H=nh;off.height=H;fitL=fitR=null}
   ox.drawImage(cam,0,0,W,H);
-  const r=detect();if(!r)return;
+  const r=detect(dt);if(!r)return;
+  if(r.skip){lostFor+=dt*0.25;finish(now,null,null,r.y1,'hold');return}
   const ye=r.y1;let xL=null,xR=null,seen=0;
-  if(r.L){fitL=r.L;xL=lineX(fitL,ye);seen++}
-  if(r.R){fitR=r.R;xR=lineX(fitR,ye);seen++}
-  if(seen===1&&widthPx){if(xL===null)xL=xR-widthPx;else xR=xL+widthPx}
+  fitL=r.L;fitR=r.R;
+  if(r.L){xL=lineX(r.L,ye);seen++}
+  if(r.R){xR=lineX(r.R,ye);seen++}
+  if(seen===1){
+    if(vp&&dsl){const vx=vp.u*W,vy=vp.v*H;if(xL===null)xR!==null&&(xL=vx+((xR-vx)/(ye-vy)-dsl)*(ye-vy));else xR=vx+((xL-vx)/(ye-vy)+dsl)*(ye-vy)}
+    else if(widthPx){if(xL===null)xL=xR-widthPx;else xR=xL+widthPx}
+  }
   let ok=false;
   if(xL!==null&&xR!==null){
     const wpx=xR-xL;
     if(wpx>W*0.25&&wpx<W*2.2){
-      ok=true;if(seen===2)widthPx=widthPx?widthPx+(wpx-widthPx)*0.1:wpx;
+      if(seen===2)widthPx=widthPx?widthPx+(wpx-widthPx)*0.1:wpx;
       const raw=(W/2-(xL+xR)/2)/wpx*S.laneM;rawNow=raw;
-      smooth=smooth===null?raw:smooth+(raw-smooth)*Math.min(1,dt*6);
-      recent.push({t:now,v:smooth});while(recent.length&&now-recent[0].t>4000)recent.shift();
-      if(S.learn&&seen===2&&Math.abs(smooth-S.trim)<S.laneM*0.3){S.trim+=(smooth-S.trim)*dt/30;if(Math.random()<0.02)save()}
+      const jumpy=smooth!==null&&lostFor<0.5&&Math.abs(raw-smooth)>S.laneM*0.15;
+      jumpT=jumpy?jumpT+dt:0;
+      if(!jumpy||jumpT>0.4){
+        ok=true;
+        smooth=smooth===null||lostFor>1.5?raw:smooth+(raw-smooth)*Math.min(1,dt*(seen===2?6:3));
+        recent.push({t:now,v:smooth});while(recent.length&&now-recent[0].t>4000)recent.shift();
+        if(S.learn&&seen===2&&Math.abs(smooth-S.trim)<S.laneM*0.3){S.trim+=(smooth-S.trim)*dt/30;if(Math.random()<0.02)save()}
+      }
     }
   }
-  if(!ok){fitL=r.L||(lostFor<0.3?fitL:null);fitR=r.R||(lostFor<0.3?fitR:null)}
   lostFor=ok?0:lostFor+dt;
+  // if a calibration stops finding lines for a while, it may be wrong: start learning again
+  dryT=seen===0&&vp?dryT+dt:0;
+  if(dryT>5){dryT=0;vp=null;dsl=null;prevA=null;hist2.fill(0)}
   conf+=((ok?(seen===2?1:0.6):0)-conf)*Math.min(1,dt*4);
-  const disp=smooth===null||lostFor>1?null:smooth-S.trim;
+  finish(now,xL,xR,ye,seen);
+}
+function finish(now,xL,xR,ye,seen){
+  const disp=smooth===null||lostFor>1.5?null:smooth-S.trim;
   hist.push({t:now,v:disp});while(hist.length&&now-hist[0].t>20000)hist.shift();
   hud(disp,seen);
   if(S.ovl)overlay(xL,xR,ye);
@@ -284,7 +442,7 @@ function loop(now){
 
 function hud(d,seen){
   const car=$('car');
-  $('seen').textContent=['none','one','both'][seen];
+  $('seen').textContent=seen==='hold'?'holding (wiper or glare)':['none','one','both'][seen];
   $('lw').textContent=fmt(S.laneM);$('trimv').textContent=fmtSigned(S.trim);
   if(kind==='sim')$('truth').textContent=fmtSigned(truth);
   if(d===null){car.className='lost';$('dist').textContent='—';$('dir').textContent='looking for lane lines';status('Searching','lost');return}
@@ -293,12 +451,15 @@ function hud(d,seen){
   car.className=a<=dz?'':a<=dz*2.5?'warn':'bad';
   $('dist').textContent=a<=dz?'Centered':fmt(d);
   $('dir').textContent=a<=dz?'within '+fmt(dz):(d<0?'left of center':'right of center');
-  status(seen===2?'Tracking':'One line',seen===2?'ok':'');
+  status(seen===2?'Tracking':seen==='hold'?'Holding':'One line',seen===2?'ok':'');
 }
 
 function overlay(xL,xR,ye){
   const k=cam.width/W,y0=Math.round(H*S.top/100)*k,y1=ye*k;
   cx.fillStyle='#0006';cx.fillRect(0,0,cam.width,y0);cx.fillRect(0,y1,cam.width,cam.height-y1);
+  cx.fillStyle='#ffffff55';
+  for(const p of C)cx.fillRect(p[1]*k-1,p[0]*k-1,2,2);
+  if(vp){cx.strokeStyle='#2fd27a';cx.lineWidth=2;const vx=vp.u*W*k,vy=vp.v*H*k;cx.beginPath();cx.moveTo(vx-8,vy);cx.lineTo(vx+8,vy);cx.moveTo(vx,vy-8);cx.lineTo(vx,vy+8);cx.stroke()}
   cx.fillStyle='#ffb21a';
   for(const p of pts.L)cx.fillRect(p[1]*k-1.5,p[0]*k-1.5,3,3);
   for(const p of pts.R)cx.fillRect(p[1]*k-1.5,p[0]*k-1.5,3,3);
