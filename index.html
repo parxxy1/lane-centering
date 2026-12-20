@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lane centering</title>
+<meta name="claude:search" content="A driving aid prototype that watches the road through a phone camera, finds the lane lines and shows how far the car sits from the middle of its lane. A big left-to-right gauge, a scrolling trace and an optional stereo tick that pans toward the side you drift to. Includes a simulated road and a video-file mode for testing, like a lane departure warning or lane keeping display.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#d5dbe0,#16191c);--ink:light-dark(#0d0f11,#eef1f3);--panel:#0b0c0d;--pink:light-dark(#fff,#22262a);--line:light-dark(#aeb7bf,#2c3237);--muted:light-dark(#4d5760,#9aa4ad);--red:#e8251a;--ok:#2fd27a;--amber:#ffb21a}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,.big{font-family:"Inter Tight",Inter,system-ui,sans-serif}
+header{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px 16px;padding:16px clamp(16px,3vw,32px) 8px;max-width:1240px;margin:auto}
+h1{font-size:clamp(28px,5vw,40px);line-height:1.05;margin:0;font-weight:800}
+#pill{font-size:14px;font-weight:600;padding:6px 12px;border-radius:99px;background:var(--panel);color:#fff}
+#pill.ok{background:var(--ok);color:#06210f}#pill.lost{background:var(--red);color:#fff}
+main{display:grid;gap:16px;padding:8px clamp(16px,3vw,32px) 24px;max-width:1240px;margin:auto;grid-template-columns:minmax(0,1fr)}
+@media(min-width:860px){main{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)}}
+#hud{background:var(--panel);color:#fff;border-radius:14px;padding:20px;display:grid;gap:16px;align-content:start}
+#readout{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.big{font-size:clamp(48px,10vw,88px);line-height:1;font-weight:800;font-variant-numeric:tabular-nums}
+#dir{font-size:20px;font-weight:600;color:#c5ccd2}
+#lane{position:relative;height:96px;background:#2a2e33;border-radius:10px;overflow:hidden}
+#lane .edge{position:absolute;top:0;bottom:0;width:6px;background:#fff}
+#lane .l{left:0}#lane .r{right:0}
+#lane .mid{position:absolute;top:8px;bottom:8px;left:50%;width:2px;margin-left:-1px;background:repeating-linear-gradient(#fff8 0 10px,transparent 10px 20px)}
+#zone{position:absolute;top:0;bottom:0;background:#2fd27a26;left:45%;width:10%}
+#car{position:absolute;top:50%;left:50%;width:34px;height:56px;margin:-28px 0 0 -17px;border-radius:9px;background:var(--ok);transition:left .12s linear,background .2s;box-shadow:0 0 0 3px #0b0c0d}
+#car.warn{background:var(--amber)}#car.bad{background:var(--red)}#car.lost{background:#6b737b}
+#trace{width:100%;height:150px;display:block;border-radius:10px;background:#16191c}
+#sub{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:#c5ccd2}
+#sub b{color:#fff;font-weight:600}
+#view{display:grid;gap:12px;align-content:start}
+#stage{position:relative;background:#000;border-radius:14px;overflow:hidden}
+#cam{width:100%;display:block;aspect-ratio:16/9}
+#hint{position:absolute;inset:auto 0 0 0;margin:0;padding:10px 14px;font-size:14px;background:#000c;color:#fff}
+#hint:empty{display:none}
+.row{display:flex;flex-wrap:wrap;gap:8px}
+button,.btn{font:600 16px Inter,system-ui,sans-serif;min-height:44px;padding:0 16px;border-radius:10px;border:2px solid var(--ink);background:var(--pink);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center}
+button.on,.btn.on{background:var(--ink);color:var(--bg)}
+button.primary{background:var(--red);border-color:var(--red);color:#fff}
+button:focus-visible,.btn:focus-within,input:focus-visible,select:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+.btn input{position:absolute;width:1px;height:1px;opacity:0}
+fieldset{border:0;border-top:1px solid var(--line);margin:0;padding:12px 0 0;display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
+legend{font-weight:600;padding:0 0 4px;font-size:15px}
+label{display:grid;gap:4px;font-size:14px;color:var(--muted)}
+label.chk{display:flex;align-items:center;gap:10px;color:var(--ink);font-size:16px;min-height:44px}
+label.chk input{width:22px;height:22px;accent-color:var(--red)}
+input[type=range]{width:100%;accent-color:var(--red);height:32px}
+select,input[type=number]{font:16px Inter,system-ui,sans-serif;min-height:44px;padding:0 10px;border-radius:10px;border:2px solid var(--line);background:var(--pink);color:var(--ink)}
+footer{max-width:1240px;margin:auto;padding:0 clamp(16px,3vw,32px) 32px;font-size:15px;color:var(--muted)}
+footer p{max-width:70ch;margin:.5em 0}
+@media(prefers-reduced-motion:reduce){#car{transition:none}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Lane centering</h1>
+  <span id="pill">Not running</span>
+</header>
+<main>
+  <section id="hud" aria-label="Lane position">
+    <div id="readout"><span class="big" id="dist">—</span><span id="dir">pick a source to start</span></div>
+    <div id="lane" aria-hidden="true"><div id="zone"></div><div class="edge l"></div><div class="mid"></div><div class="edge r"></div><div id="car" class="lost"></div></div>
+    <canvas id="trace" aria-label="Last 20 seconds of lane position"></canvas>
+    <div id="sub"><span>Lines seen: <b id="seen">—</b></span><span>Lane width: <b id="lw">—</b></span><span>Center trim: <b id="trimv">0</b></span><span id="truthw" hidden>Simulated truth: <b id="truth">—</b></span></div>
+  </section>
+  <section id="view">
+    <div id="stage"><canvas id="cam" width="640" height="360"></canvas><p id="hint">Simulated road is a good first test. Live camera works when this page is opened directly in Safari.</p></div>
+    <div class="row">
+      <button id="bCam" class="primary">Live camera</button>
+      <label class="btn" id="bFile">Dash video file<input type="file" id="file" accept="video/*"></label>
+      <button id="bSim">Simulated road</button>
+      <button id="bStop">Stop</button>
+    </div>
+    <div class="row">
+      <button id="bCenter">Set center now</button>
+      <label class="chk"><input type="checkbox" id="learn"> Auto-learn my center (30 s)</label>
+    </div>
+    <fieldset><legend>Hum</legend>
+      <label>Mode<select id="snd"><option value="off">Off</option><option value="hum">Hum when drifting</option></select></label>
+      <label>Dead zone: <span id="dzv"></span><input type="range" id="dz" min="2" max="24" step="1"></label>
+    </fieldset>
+    <fieldset><legend>Camera and road</legend>
+      <label>Look from (horizon) <input type="range" id="top" min="25" max="80" step="1"></label>
+      <label>Look to (above hood) <input type="range" id="bot" min="55" max="100" step="1"></label>
+      <label>Line sensitivity <input type="range" id="sens" min="1" max="10" step="1"></label>
+      <label>Units<select id="units"><option value="ft">Feet and inches</option><option value="m">Metres</option></select></label>
+      <label>Lane width <span id="lwu"></span><input type="number" id="lane" step="0.1" min="2" max="20"></label>
+      <label class="chk"><input type="checkbox" id="ovl"> Show detection overlay</label>
+    </fieldset>
+  </section>
+</main>
+<footer>
+  <p>Mount the phone in landscape with the back camera looking straight down the road, then drag the two "Look" sliders so the band covers the road just above the hood. Set center while you're centered, or leave auto-learn on.</p>
+  <p>The hum stays silent while you're centered. Drift left and a low hum fades in; drift right and it's a higher one. It grows louder and buzzier the farther off you are, so you can keep your eyes on the road.</p><p>Prototype only. Not a safety system.</p>
+</footer>
+<video id="vid" playsinline muted loop hidden></video>
+<script>
+{
+const $=id=>document.getElementById(id);
+const KEY='lanecenter.v1';
+const D={top:55,bot:88,sens:6,dz:6,units:'ft',laneM:3.66,snd:'off',learn:true,ovl:true,trim:0};
+let S={...D};
+try{S={...D,...JSON.parse(localStorage.getItem(KEY)||'{}')}}catch(e){}
+if(S.snd!=='off'&&S.snd!=='hum')S.snd='hum';
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
+
+const cam=$('cam'),cx=cam.getContext('2d');
+const W=256;let H=144;
+const off=document.createElement('canvas');off.width=W;off.height=H;
+const ox=off.getContext('2d',{willReadFrequently:true});
+const vid=$('vid');
+let kind=null,stream=null,simT=0,truth=0,last=0;
+let fitL=null,fitR=null,widthPx=null,smooth=null,conf=0,lostFor=99,rawNow=null;
+const recent=[],hist=[];
+let pts={L:[],R:[]},evalY=0;
+
+/* ---------- settings UI ---------- */
+const toUnit=m=>S.units==='ft'?m/0.3048:m;
+function syncUI(){
+  $('top').value=S.top;$('bot').value=S.bot;$('sens').value=S.sens;$('dz').value=S.dz;
+  $('units').value=S.units;$('snd').value=S.snd;$('learn').checked=S.learn;$('ovl').checked=S.ovl;
+  $('lane').value=toUnit(S.laneM).toFixed(1);$('lwu').textContent=S.units==='ft'?'(ft)':'(m)';
+  $('dzv').textContent=fmt(dzM());$('trimv').textContent=fmtSigned(S.trim);
+  const z=dzM()/S.laneM*100;$('zone').style.left=(50-z)+'%';$('zone').style.width=(2*z)+'%';
+}
+const dzM=()=>S.dz*0.0254;
+for(const id of['top','bot','sens','dz'])$(id).addEventListener('input',e=>{S[id]=+e.target.value;if(S.bot<S.top+10){if(id==='top')S.bot=Math.min(100,S.top+10);else S.top=Math.max(25,S.bot-10)}save();syncUI()});
+$('units').addEventListener('change',e=>{S.units=e.target.value;save();syncUI()});
+$('snd').addEventListener('change',e=>{S.snd=e.target.value;save();if(S.snd!=='off')audio()});
+$('learn').addEventListener('change',e=>{S.learn=e.target.checked;save()});
+$('ovl').addEventListener('change',e=>{S.ovl=e.target.checked;save()});
+$('lane').addEventListener('change',e=>{const v=+e.target.value;if(v>0){S.laneM=S.units==='ft'?v*0.3048:v;save()}syncUI()});
+$('bCenter').addEventListener('click',()=>{
+  const now=performance.now(),r=recent.filter(p=>now-p.t<3000);
+  if(r.length<5){hint('Need a few seconds of both lines in view to set center.');return}
+  S.trim=r.reduce((a,p)=>a+p.v,0)/r.length;save();syncUI();hint('Center set.');
+});
+
+/* ---------- formatting ---------- */
+function fmt(m){const a=Math.abs(m);if(S.units==='m')return Math.round(a*100)+' cm';const i=Math.round(a*39.37);return i<12?i+'″':Math.floor(i/12)+'′ '+(i%12)+'″'}
+const fmtSigned=m=>Math.abs(m)<0.01?'0':fmt(m)+(m<0?' L':' R');
+function hint(t){$('hint').textContent=t}
+
+/* ---------- sources ---------- */
+function stopAll(){
+  if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}
+  vid.pause();vid.removeAttribute('src');vid.srcObject=null;vid.load();
+  kind=null;fitL=fitR=null;smooth=null;conf=0;
+  for(const b of['bCam','bFile','bSim'])$(b).classList.remove('on');
+  $('truthw').hidden=true;status('Not running','');
+}
+async function wake(){try{await navigator.wakeLock?.request('screen')}catch(e){}}
+$('bCam').addEventListener('click',async()=>{
+  stopAll();audio();
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false});
+    vid.srcObject=stream;await vid.play();kind='cam';$('bCam').classList.add('on');hint('');wake();
+  }catch(e){hint('The camera is blocked here. Claude artifacts can’t use the camera; open this page directly in Safari for live use, or test with a video file or the simulated road.')}
+});
+$('file').addEventListener('change',async e=>{
+  const f=e.target.files[0];if(!f)return;stopAll();audio();
+  vid.src=URL.createObjectURL(f);
+  try{await vid.play();kind='vid';$('bFile').classList.add('on');hint('');}catch(err){hint('Could not play that video.')}
+  e.target.value='';
+});
+$('bSim').addEventListener('click',()=>{stopAll();audio();kind='sim';simT=0;$('bSim').classList.add('on');$('truthw').hidden=false;hint('');wake()});
+$('bStop').addEventListener('click',()=>{stopAll();hint('Stopped.')});
+
+/* ---------- simulated road ---------- */
+const specks=Array.from({length:260},()=>[Math.random()*2-1,Math.random(),Math.random()]);
+function drawSim(t){
+  const w=640,h=360;cam.width=w;cam.height=h;
+  const f=w*0.9,hz=h*0.42,ch=1.3;
+  const o=0.6*Math.sin(t*0.33)+0.25*Math.sin(t*1.07+1);truth=o;
+  const P=(X,z)=>[w/2+f*(X-o)/z,hz+f*ch/z];
+  cx.fillStyle='#9fc3e0';cx.fillRect(0,0,w,hz);
+  cx.fillStyle='#55704a';cx.fillRect(0,hz,w,h-hz);
+  const quad=(x0,x1,z0,z1,c)=>{const a=P(x0,z0),b=P(x1,z0),d=P(x1,z1),e=P(x0,z1);cx.fillStyle=c;cx.beginPath();cx.moveTo(...a);cx.lineTo(...b);cx.lineTo(...d);cx.lineTo(...e);cx.fill()};
+  quad(-6,6,2,400,'#5b5f63');
+  // tar seams and specks
+  for(const[sx,sz,sv]of specks){const z=3+sz*60,[x,y]=P(sx*6,z);cx.fillStyle=sv>.5?'#4a4d50':'#6a6e72';cx.fillRect(x,y,2+20/z,1+8/z)}
+  quad(-0.4,-0.3,3,200,'#44474a');
+  const run=(t*24)%12;
+  for(const X of[-1.83,1.83])for(let z=2-run;z<160;z+=12)if(z+3>2.2)quad(X-0.075,X+0.075,Math.max(2,z),z+3,'#f3f3ee');
+  quad(-5.6,-5.45,2,300,'#f3f3ee');quad(5.45,5.6,2,300,'#e8c43a');
+  // hood
+  cx.fillStyle='#1b1d20';cx.beginPath();cx.moveTo(0,h);cx.lineTo(0,h*0.93);cx.quadraticCurveTo(w/2,h*0.86,w,h*0.93);cx.lineTo(w,h);cx.fill();
+}
+
+/* ---------- detection ---------- */
+const sc=new Float32Array(W),ps=new Float32Array(W+1);
+function lineX(F,y){return F.a*y+F.b}
+function ransac(P,sign){
+  if(P.length<6)return null;
+  let best=null,bn=0;const tol=2.2;
+  for(let i=0;i<70;i++){
+    const p=P[Math.random()*P.length|0],q=P[Math.random()*P.length|0];
+    if(p[0]===q[0])continue;
+    const a=(q[1]-p[1])/(q[0]-p[0]);
+    if(a*sign<-0.35||Math.abs(a)>6)continue;
+    const b=p[1]-a*p[0];let n=0;
+    for(const r of P)if(Math.abs(r[1]-(a*r[0]+b))<tol)n++;
+    if(n>bn){bn=n;best={a,b}}
+  }
+  if(!best||bn<Math.max(6,P.length*0.4))return null;
+  let sy=0,sx=0,syy=0,sxy=0,n=0;
+  for(const r of P)if(Math.abs(r[1]-lineX(best,r[0]))<tol){sy+=r[0];sx+=r[1];syy+=r[0]*r[0];sxy+=r[0]*r[1];n++}
+  const den=n*syy-sy*sy;if(Math.abs(den)<1e-6)return null;
+  const a=(n*sxy-sy*sx)/den;return{a,b:(sx-a*sy)/n,n};
+}
+function detect(){
+  const y0=Math.round(H*S.top/100),y1=Math.min(H-1,Math.round(H*S.bot/100)-1);
+  if(y1-y0<6)return null;
+  const img=ox.getImageData(0,y0,W,y1-y0+1).data;
+  const thr=48-4*S.sens,tracking=lostFor<0.5&&conf>0.4;
+  const L=[],R=[];
+  for(let y=y0;y<=y1;y++){
+    const r=(y-y0)*W*4;
+    for(let x=0;x<W;x++){const i=r+x*4;ps[x+1]=ps[x]+(img[i]+img[i+1])*0.5}
+    const k=(y-y0)/(y1-y0),h=Math.round(1+2.5*k),w=h+3,m=h+w;
+    sc.fill(0);
+    for(let x=m;x<W-m;x++){
+      const c=(ps[x+h+1]-ps[x-h])/(2*h+1),a=(ps[x-h]-ps[x-h-w])/w,b=(ps[x+h+1+w]-ps[x+h+1])/w;
+      sc[x]=c-Math.max(a,b);
+    }
+    let split=W/2;
+    if(fitL&&fitR)split=(lineX(fitL,y)+lineX(fitR,y))/2;
+    const pick=(from,to)=>{const d=to>from?1:-1;for(let x=from;x!==to;x+=d)if(sc[x]>=thr){let bx=x;while(x+d!==to&&sc[x+d]>=sc[bx]){x+=d;bx=x}return bx}return -1};
+    const bestIn=(c)=>{const g=6,a=Math.max(0,Math.round(c-g)),b=Math.min(W-1,Math.round(c+g));let bx=-1,bv=thr;for(let x=a;x<=b;x++)if(sc[x]>bv){bv=sc[x];bx=x}return bx};
+    const s=Math.round(split);
+    const xl=tracking&&fitL?bestIn(lineX(fitL,y)):pick(s-1,0);
+    const xr=tracking&&fitR?bestIn(lineX(fitR,y)):pick(s+1,W-1);
+    if(xl>=0)L.push([y,xl]);if(xr>=0)R.push([y,xr]);
+  }
+  pts={L,R};evalY=y1;
+  return{L:ransac(L,-1),R:ransac(R,1),y1};
+}
+
+/* ---------- main loop ---------- */
+function status(t,c){const p=$('pill');p.textContent=t;p.className=c}
+function loop(now){
+  requestAnimationFrame(loop);
+  const dt=Math.min(0.1,(now-(last||now))/1000);last=now;
+  if(!kind)return;
+  if(kind==='sim'){simT+=dt;drawSim(simT)}
+  else{
+    if(!vid.videoWidth||vid.readyState<2)return;
+    const w=640,h=Math.round(640*vid.videoHeight/vid.videoWidth);
+    if(cam.width!==w||cam.height!==h){cam.width=w;cam.height=h}
+    cx.drawImage(vid,0,0,w,h);
+  }
+  const nh=Math.round(W*cam.height/cam.width);if(nh!==H){H=nh;off.height=H;fitL=fitR=null}
+  ox.drawImage(cam,0,0,W,H);
+  const r=detect();if(!r)return;
+  const ye=r.y1;let xL=null,xR=null,seen=0;
+  if(r.L){fitL=r.L;xL=lineX(fitL,ye);seen++}
+  if(r.R){fitR=r.R;xR=lineX(fitR,ye);seen++}
+  if(seen===1&&widthPx){if(xL===null)xL=xR-widthPx;else xR=xL+widthPx}
+  let ok=false;
+  if(xL!==null&&xR!==null){
+    const wpx=xR-xL;
+    if(wpx>W*0.25&&wpx<W*2.2){
+      ok=true;if(seen===2)widthPx=widthPx?widthPx+(wpx-widthPx)*0.1:wpx;
+      const raw=(W/2-(xL+xR)/2)/wpx*S.laneM;rawNow=raw;
+      smooth=smooth===null?raw:smooth+(raw-smooth)*Math.min(1,dt*6);
+      recent.push({t:now,v:smooth});while(recent.length&&now-recent[0].t>4000)recent.shift();
+      if(S.learn&&seen===2&&Math.abs(smooth-S.trim)<S.laneM*0.3){S.trim+=(smooth-S.trim)*dt/30;if(Math.random()<0.02)save()}
+    }
+  }
+  if(!ok){fitL=r.L||(lostFor<0.3?fitL:null);fitR=r.R||(lostFor<0.3?fitR:null)}
+  lostFor=ok?0:lostFor+dt;
+  conf+=((ok?(seen===2?1:0.6):0)-conf)*Math.min(1,dt*4);
+  const disp=smooth===null||lostFor>1?null:smooth-S.trim;
+  hist.push({t:now,v:disp});while(hist.length&&now-hist[0].t>20000)hist.shift();
+  hud(disp,seen);
+  if(S.ovl)overlay(xL,xR,ye);
+  sound(disp);
+}
+
+function hud(d,seen){
+  const car=$('car');
+  $('seen').textContent=['none','one','both'][seen];
+  $('lw').textContent=fmt(S.laneM);$('trimv').textContent=fmtSigned(S.trim);
+  if(kind==='sim')$('truth').textContent=fmtSigned(truth);
+  if(d===null){car.className='lost';$('dist').textContent='—';$('dir').textContent='looking for lane lines';status('Searching','lost');return}
+  const pct=Math.max(3,Math.min(97,50+d/S.laneM*100));car.style.left=pct+'%';
+  const a=Math.abs(d),dz=dzM();
+  car.className=a<=dz?'':a<=dz*2.5?'warn':'bad';
+  $('dist').textContent=a<=dz?'Centered':fmt(d);
+  $('dir').textContent=a<=dz?'within '+fmt(dz):(d<0?'left of center':'right of center');
+  status(seen===2?'Tracking':'One line',seen===2?'ok':'');
+}
+
+function overlay(xL,xR,ye){
+  const k=cam.width/W,y0=Math.round(H*S.top/100)*k,y1=ye*k;
+  cx.fillStyle='#0006';cx.fillRect(0,0,cam.width,y0);cx.fillRect(0,y1,cam.width,cam.height-y1);
+  cx.fillStyle='#ffb21a';
+  for(const p of pts.L)cx.fillRect(p[1]*k-1.5,p[0]*k-1.5,3,3);
+  for(const p of pts.R)cx.fillRect(p[1]*k-1.5,p[0]*k-1.5,3,3);
+  cx.lineWidth=4;cx.strokeStyle='#e8251a';
+  for(const F of[fitL,fitR])if(F){cx.beginPath();cx.moveTo(lineX(F,y0/k)*k,y0);cx.lineTo(lineX(F,ye)*k,y1);cx.stroke()}
+  cx.strokeStyle='#fff';cx.lineWidth=2;cx.beginPath();cx.moveTo(cam.width/2,y1-24);cx.lineTo(cam.width/2,y1);cx.stroke();
+  if(xL!==null&&xR!==null){cx.fillStyle='#2fd27a';cx.beginPath();cx.arc((xL+xR)/2*k,y1-12,7,0,7);cx.fill()}
+}
+
+/* ---------- trace ---------- */
+const tr=$('trace'),tx=tr.getContext('2d');
+function drawTrace(){
+  requestAnimationFrame(drawTrace);
+  const w=tr.clientWidth,h=tr.clientHeight,dpr=devicePixelRatio||1;
+  if(tr.width!==Math.round(w*dpr)){tr.width=Math.round(w*dpr);tr.height=Math.round(h*dpr)}
+  tx.setTransform(dpr,0,0,dpr,0,0);tx.clearRect(0,0,w,h);
+  const z=dzM()/S.laneM;tx.fillStyle='#2fd27a22';tx.fillRect(w*(0.5-z),0,w*2*z,h);
+  tx.fillStyle='#fff';tx.fillRect(0,0,3,h);tx.fillRect(w-3,0,3,h);
+  tx.strokeStyle='#ffffff55';tx.setLineDash([6,6]);tx.beginPath();tx.moveTo(w/2,0);tx.lineTo(w/2,h);tx.stroke();tx.setLineDash([]);
+  const now=performance.now();tx.strokeStyle='#ffb21a';tx.lineWidth=3;tx.beginPath();let pen=false;
+  for(const p of hist){
+    const y=h-(now-p.t)/20000*h;
+    if(p.v===null){pen=false;continue}
+    const x=Math.max(2,Math.min(w-2,w*(0.5+p.v/S.laneM)));
+    pen?tx.lineTo(x,y):tx.moveTo(x,y);pen=true;
+  }
+  tx.stroke();
+  tx.fillStyle='#9aa4ad';tx.font='12px Inter,sans-serif';tx.fillText('now',8,h-6);tx.fillText('20 s ago',8,14);
+}
+
+/* ---------- sound ---------- */
+/* A soft hum: silent while centered, fades in as you drift.
+   Side is carried by pitch (lower = drifting left, higher = drifting right), so it works
+   even on a stereo that blends channels; panning is only a light extra.
+   Farther off = louder and brighter ("warming up"). */
+let ac=null,hum=null;
+function audio(){
+  if(S.snd==='off')return;
+  try{if(navigator.audioSession)navigator.audioSession.type='ambient'}catch(e){}
+  if(ac){ac.resume?.();return}
+  try{ac=new (window.AudioContext||window.webkitAudioContext)()}catch(e){ac=null;return}
+  const o1=ac.createOscillator(),o2=ac.createOscillator(),lp=ac.createBiquadFilter(),g=ac.createGain();
+  o1.type='sawtooth';o2.type='triangle';
+  lp.type='lowpass';lp.frequency.value=250;lp.Q.value=0.7;g.gain.value=0;
+  o1.connect(lp);o2.connect(lp);lp.connect(g);
+  let p=null;
+  if(ac.createStereoPanner){p=ac.createStereoPanner();g.connect(p);p.connect(ac.destination)}else g.connect(ac.destination);
+  o1.start();o2.start();
+  hum={o1,o2,lp,g,p};
+}
+function sound(d){
+  if(!hum)return;
+  const t=ac.currentTime,k=0.15;
+  const dz=dzM(),a=d===null?0:Math.abs(d);
+  const q=S.snd==='off'||d===null||a<=dz?0:Math.min(1,(a-dz)/(S.laneM*0.3));
+  const f=d!==null&&d<0?150-30*q:240+50*q;
+  hum.o1.frequency.setTargetAtTime(f,t,k);hum.o2.frequency.setTargetAtTime(f*1.006,t,k);
+  hum.lp.frequency.setTargetAtTime(250+1800*q*q,t,k);
+  hum.g.gain.setTargetAtTime(q===0?0:0.06+0.3*q,t,q===0?0.3:k);
+  if(hum.p)hum.p.pan.setTargetAtTime(d===null?0:Math.sign(d)*0.35*q,t,k);
+}
+
+syncUI();requestAnimationFrame(loop);requestAnimationFrame(drawTrace);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&kind)wake()});
+}
+</script>
+</body>
+</html>
